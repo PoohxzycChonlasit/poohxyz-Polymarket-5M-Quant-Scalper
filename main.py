@@ -245,6 +245,7 @@ def run_polymarket_realtime(interval: int) -> int:
 
         last_tick = 0.0
         last_orderbook_tick = 0.0
+        last_balance_tick = 0.0
 
         while not stop.is_set():
             now_mono = time.monotonic()
@@ -255,6 +256,14 @@ def run_polymarket_realtime(interval: int) -> int:
             # ── REALTIME LOOP (every 1s) ── Oracle prices + countdown refresh ──
             if now_mono - last_tick >= 1.0:
                 last_tick = now_mono
+
+                if now_mono - last_balance_tick >= 30.0:
+                    last_balance_tick = now_mono
+                    try:
+                        trader.refresh_live_balance()
+                    except Exception as exc:
+                        LOGGER.warning("[BALANCE_REFRESH] Failed: %s", exc)
+                    display.update_portfolio(trader.tracker.summary())
 
                 # Compute 5-minute window clock once (same for all assets)
                 now_ts   = int(time.time())
@@ -270,6 +279,7 @@ def run_polymarket_realtime(interval: int) -> int:
                     symbol = f"pm-5m-{ticker.lower()}"
 
                     trader.tracker.update_polymarket_unrealized(symbol, state.is_above_ptb)
+                    trader.enforce_pre_close_exits(countdown)
                     if countdown <= 5:
                         trader.settle_and_record(symbol, state.is_above_ptb)
 

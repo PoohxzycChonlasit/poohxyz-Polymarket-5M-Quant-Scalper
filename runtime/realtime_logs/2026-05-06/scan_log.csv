@@ -1,0 +1,41 @@
+timestamp_utc,date_th,time_th,asset,feed,decision,confidence,edge,momentum_pct,score,signal,position_size,order_id,order_status,skip_reason,daily_pnl_pct,bankroll
+2026-05-06T02:42:16.796379+00:00,06/05/2026,02:42:16,BTC,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:42:16.798381+00:00,06/05/2026,02:42:16,ETH,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:43:05.398933+00:00,06/05/2026,02:43:05,BTC,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:43:05.401156+00:00,06/05/2026,02:43:05,ETH,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:44:06.555228+00:00,06/05/2026,02:44:06,BTC,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,Entry cutoff: 54s < 90s,0.0000,8.7000
+2026-05-06T02:44:06.555228+00:00,06/05/2026,02:44:06,ETH,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,Entry cutoff: 54s < 90s,0.0000,8.7000
+2026-05-06T02:45:09.412459+00:00,06/05/2026,02:45:09,BTC,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:45:09.413460+00:00,06/05/2026,02:45:09,ETH,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:46:08.783753+00:00,06/05/2026,02:46:08,BTC,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:46:08.783753+00:00,06/05/2026,02:46:08,ETH,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:47:10.156823+00:00,06/05/2026,02:47:10,BTC,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:47:10.158850+00:00,06/05/2026,02:47:10,ETH,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:48:11.406032+00:00,06/05/2026,02:48:11,BTC,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:48:11.406560+00:00,06/05/2026,02:48:11,ETH,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:49:14.639142+00:00,06/05/2026,02:49:14,BTC,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,Entry cutoff: 46s < 90s,0.0000,8.7000
+2026-05-06T02:49:14.639142+00:00,06/05/2026,02:49:14,ETH,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,Entry cutoff: 46s < 90s,0.0000,8.7000
+2026-05-06T02:50:14.362646+00:00,06/05/2026,02:50:14,BTC,polymarket-5m,rejected,0.6070,0.6000,0.1857,0.6000,NO,2.000000,,skipped,Max risk per market exceeded: $2.0000 > $1.7400 (20% bankroll),0.0000,8.7000
+2026-05-06T02:50:14.362646+00:00,06/05/2026,02:50:14,ETH,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:51:15.486583+00:00,06/05/2026,02:51:15,BTC,polymarket-5m,rejected,0.6070,0.6000,0.1857,0.6000,NO,2.000000,,skipped,Max risk per market exceeded: $2.0000 > $1.7400 (20% bankroll),0.0000,8.7000
+2026-05-06T02:51:15.486583+00:00,06/05/2026,02:51:15,ETH,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:52:16.542398+00:00,06/05/2026,02:52:16,BTC,polymarket-5m,rejected,0.6070,0.7000,0.1857,0.7000,NO,2.000000,,skipped,Max risk per market exceeded: $2.0000 > $1.7400 (20% bankroll),0.0000,8.7000
+2026-05-06T02:52:16.542398+00:00,06/05/2026,02:52:16,ETH,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:53:19.396290+00:00,06/05/2026,02:53:19,BTC,polymarket-5m,rejected,0.6070,0.6000,0.1857,0.6000,NO,2.000000,,skipped,Max risk per market exceeded: $2.0000 > $1.7400 (20% bankroll),0.0000,8.7000
+2026-05-06T02:53:19.396290+00:00,06/05/2026,02:53:19,ETH,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:54:18.710450+00:00,06/05/2026,02:54:18,BTC,polymarket-5m,rejected,0.6070,0.6000,0.1857,0.6000,NO,0.000000,,skipped,Entry cutoff: 42s < 90s,0.0000,8.7000
+2026-05-06T02:54:18.710450+00:00,06/05/2026,02:54:18,ETH,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,Entry cutoff: 42s < 90s,0.0000,8.7000
+2026-05-06T02:55:19.855289+00:00,06/05/2026,02:55:19,BTC,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:55:19.855289+00:00,06/05/2026,02:55:19,ETH,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:56:20.999247+00:00,06/05/2026,02:56:20,BTC,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:56:21.000255+00:00,06/05/2026,02:56:21,ETH,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:57:22.048634+00:00,06/05/2026,02:57:22,BTC,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:57:22.051307+00:00,06/05/2026,02:57:22,ETH,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:58:23.274317+00:00,06/05/2026,02:58:23,BTC,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:58:23.274317+00:00,06/05/2026,02:58:23,ETH,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T02:59:24.201088+00:00,06/05/2026,02:59:24,BTC,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,Entry cutoff: 36s < 90s,0.0000,8.7000
+2026-05-06T02:59:24.202700+00:00,06/05/2026,02:59:24,ETH,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,Entry cutoff: 36s < 90s,0.0000,8.7000
+2026-05-06T03:00:25.285124+00:00,06/05/2026,03:00:25,BTC,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T03:00:25.286701+00:00,06/05/2026,03:00:25,ETH,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T03:01:28.118978+00:00,06/05/2026,03:01:28,BTC,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000
+2026-05-06T03:01:28.118978+00:00,06/05/2026,03:01:28,ETH,polymarket-5m,rejected,0.5875,0.0000,0.0000,0.0000,SKIP,0.000000,,skipped,no_signal: no_strategy_met_threshold,0.0000,8.7000

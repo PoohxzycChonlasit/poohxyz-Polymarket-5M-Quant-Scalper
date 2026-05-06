@@ -715,7 +715,7 @@ class PolymarketRealtimeDisplay:
         cnt     = int(s.open_count)             # type: ignore[attr-defined]
         maxp    = int(s.max_open_positions)     # type: ignore[attr-defined]
         balance = float(s.account_balance)      # type: ignore[attr-defined]
-        equity  = balance + dpnl
+        equity  = balance + dpnl + upnl
 
         upnl_style  = "bright_green"  if upnl >= 0              else "bright_red"
         dpnl_style  = "bright_green"  if dpnl >= 0              else "bright_red"

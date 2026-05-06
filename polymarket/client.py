@@ -3,6 +3,8 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from inspect import signature
 from typing import Any
 
 try:
@@ -56,9 +58,13 @@ class OrderReceipt:
     order_id: str
     status: str
     token_id: str
+    side: str
     price: float
     size: float
-    side: str
+    filled_size: float = 0.0
+    remaining_size: float = 0.0
+    created_at: str = ""
+    order_type: str = "GTC"
 
 
 class PolymarketClient:
@@ -76,15 +82,124 @@ class PolymarketClient:
     # ------------------------------------------------------------------
 
     def _require_clob(self) -> Any:
-        if not _CLOB_AVAILABLE:
-            raise RuntimeError(
-                "py-clob-client is not installed. Run: pip install py-clob-client"
-            )
         if self._client is None:
+            if not _CLOB_AVAILABLE:
+                raise RuntimeError(
+                    "py-clob-client is not installed. Run: pip install py-clob-client"
+                )
             raise RuntimeError(
                 "PolymarketClient not connected. Call connect() first."
             )
         return self._client
+
+    def _now_iso(self) -> str:
+        return datetime.now(tz=UTC).isoformat().replace("+00:00", "Z")
+
+    def _get_order_type(self, order_type: str) -> Any:
+        normalized = order_type.upper()
+        if normalized not in {"GTC", "GTD", "FOK", "FAK"}:
+            raise ValueError(f"order_type must be one of GTC, GTD, FOK, FAK; got {order_type!r}.")
+        if OrderType is None:
+            return normalized
+        resolved = getattr(OrderType, normalized, None)
+        if resolved is None:
+            raise ValueError(f"Installed CLOB SDK does not expose OrderType.{normalized}.")
+        return resolved
+
+    def _order_args_accepts(self, field_name: str) -> bool:
+        if OrderArgs is None:
+            return False
+        try:
+            params = signature(OrderArgs).parameters
+            return field_name in params
+        except Exception:
+            return False
+
+    def _build_order_args(
+        self,
+        *,
+        token_id: str,
+        price: float,
+        size: float,
+        side: str,
+        order_type: str,
+        expiration: int | None,
+        post_only: bool,
+    ) -> Any:
+        kwargs: dict[str, Any] = {
+            "token_id": token_id,
+            "price": price,
+            "size": size,
+            "side": side,
+        }
+        if expiration is not None and self._order_args_accepts("expiration"):
+            kwargs["expiration"] = expiration
+        elif order_type == "GTD" and expiration is not None:
+            LOGGER.warning("[CLOB] GTD expiration requested but SDK OrderArgs does not expose expiration.")
+
+        if post_only:
+            if order_type not in {"GTC", "GTD"}:
+                raise ValueError("post_only is only valid for resting limit orders GTC/GTD.")
+            if self._order_args_accepts("post_only"):
+                kwargs["post_only"] = True
+            else:
+                LOGGER.warning("[CLOB] post_only requested but SDK OrderArgs does not expose post_only.")
+
+        if OrderArgs is None:
+            return kwargs
+        return OrderArgs(**kwargs)
+
+    def _float_field(self, payload: dict[str, Any], *keys: str) -> float:
+        for key in keys:
+            if key in payload and payload[key] is not None:
+                try:
+                    return float(payload[key])
+                except (TypeError, ValueError):
+                    return 0.0
+        return 0.0
+
+    def _str_field(self, payload: dict[str, Any], *keys: str, default: str = "") -> str:
+        for key in keys:
+            value = payload.get(key)
+            if value is not None:
+                return str(value)
+        return default
+
+    def _normalise_order_receipt(
+        self,
+        payload: dict[str, Any],
+        *,
+        token_id: str,
+        side: str,
+        price: float,
+        size: float,
+        order_type: str,
+    ) -> OrderReceipt:
+        filled = self._float_field(payload, "filled_size", "filled", "matched_size", "size_matched")
+        remaining = self._float_field(payload, "remaining_size", "remaining", "size_remaining")
+        if remaining <= 0 and filled >= 0:
+            remaining = max(0.0, size - filled)
+        return OrderReceipt(
+            order_id=self._str_field(payload, "orderID", "order_id", "id", default="unknown"),
+            status=self._str_field(payload, "status", "state", default="unknown").lower(),
+            token_id=self._str_field(payload, "asset_id", "token_id", "token", default=token_id),
+            side=self._str_field(payload, "side", default=side),
+            price=self._float_field(payload, "price") or price,
+            size=self._float_field(payload, "size", "original_size") or size,
+            filled_size=filled,
+            remaining_size=remaining,
+            created_at=self._str_field(payload, "created_at", "createdAt", default=self._now_iso()),
+            order_type=self._str_field(payload, "order_type", "orderType", default=order_type),
+        )
+
+    def _balance_raw_to_float(self, value: Any) -> float:
+        try:
+            amount = float(value or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+        if amount > 10_000:
+            return amount / 1_000_000
+        return amount
 
     def _api_call_with_retry(self, func, *args, operation: str = "api_call", **kwargs) -> Any:
         """v3.2: Retry API calls with exponential backoff + circuit breaker."""
@@ -266,34 +381,62 @@ class PolymarketClient:
         # CLOB returns raw integer in micro-USDC (6 decimals)
         return int(raw) / 1_000_000
 
-    def _fetch_onchain_balance(self) -> float:
-        """Fallback: Read USDC balance directly from Polygon blockchain.
-        Checks native USDC first, then USDC.e, returns the sum."""
+    def _fetch_onchain_balance_for_wallet(self, wallet: str, label: str) -> float:
+        """Read native USDC + USDC.e balance for one Polygon wallet."""
         if not _WEB3_AVAILABLE:
             raise RuntimeError("web3 not installed")
-        funder = self.settings.polymarket_funder
-        if not funder:
-            raise ValueError("POLYMARKET_FUNDER not set")
 
-        # Prefer Alchemy RPC (from .env) for reliability
         rpc_url = getattr(self.settings, "alchemy_url", None) or _POLYGON_RPC
         w3 = Web3(Web3.HTTPProvider(rpc_url))
-        checksum_addr = Web3.to_checksum_address(funder)
+        checksum_addr = Web3.to_checksum_address(wallet)
 
         total = 0.0
-        for label, addr in [("native USDC", _USDC_NATIVE), ("USDC.e", _USDC_BRIDGED)]:
+        wallet_tag = f"{label}:{checksum_addr[:6]}...{checksum_addr[-4:]}"
+        for token_label, addr in [("native USDC", _USDC_NATIVE), ("USDC.e", _USDC_BRIDGED)]:
             try:
                 contract = w3.eth.contract(
                     address=Web3.to_checksum_address(addr), abi=_USDC_ABI
                 )
                 raw = contract.functions.balanceOf(checksum_addr).call()
                 amount = raw / 1_000_000
-                LOGGER.info("[OnChain] %s balance: $%.4f", label, amount)
+                LOGGER.info("[OnChain] %s %s balance: $%.4f", wallet_tag, token_label, amount)
                 total += amount
             except Exception as e:
-                LOGGER.warning("[OnChain] %s check failed: %s", label, e)
+                LOGGER.warning("[OnChain] %s %s check failed: %s", wallet_tag, token_label, e)
 
         return total
+
+    def _fetch_onchain_balance(self) -> float:
+        """Fallback: read balances from the trading proxy wallet first, then funder.
+
+        Polymarket proxy accounts can show cash under POLYMARKET_PROXY_WALLET while the
+        signer/funder wallet has a different on-chain USDC balance. The terminal should
+        reflect the wallet that can actually be used by live CLOB orders.
+        """
+        wallets: list[tuple[str, str]] = []
+        if self.settings.polymarket_proxy_wallet:
+            wallets.append(("proxy", self.settings.polymarket_proxy_wallet))
+        if self.settings.polymarket_funder:
+            wallets.append(("funder", self.settings.polymarket_funder))
+
+        deduped: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for label, wallet in wallets:
+            key = wallet.lower()
+            if key not in seen:
+                deduped.append((label, wallet))
+                seen.add(key)
+
+        if not deduped:
+            raise ValueError("POLYMARKET_PROXY_WALLET or POLYMARKET_FUNDER must be set")
+
+        balances: list[tuple[str, float]] = []
+        for label, wallet in deduped:
+            balances.append((label, self._fetch_onchain_balance_for_wallet(wallet, label)))
+
+        best_label, best_balance = max(balances, key=lambda item: item[1])
+        LOGGER.info("[Wallet] Selected %s USDC balance: $%.4f", best_label, best_balance)
+        return best_balance
 
     def get_usdc_balance(self) -> float:
         """Fetch USDC balance.
@@ -312,16 +455,57 @@ class PolymarketClient:
             LOGGER.warning("On-chain balance failed: %s", e)
             onchain_balance = 0.0
 
-        # We return the CLOB balance because that is the actual liquidity available to trade on Polymarket.
-        # If CLOB balance is 0 but on-chain has funds, they haven't deposited/approved to Polymarket yet.
-        # However, for the bot to run, we should consider the total available if auto-deposit is handled, 
-        # but the safest is the max of both or strictly CLOB if they are already deposited.
-        
-        total_balance = clob_balance if clob_balance > 0 else onchain_balance
-        if total_balance == 0.0 and onchain_balance > 0:
-             total_balance = onchain_balance
-             
         return max(clob_balance, onchain_balance)
+
+    def get_balance_allowance(self, *, token_id: str | None = None, side: str = BUY) -> dict[str, float]:
+        """Return normalized balance/allowance data for collateral or outcome token."""
+        client = self._require_clob()
+        side = side.upper()
+        if side == BUY:
+            params = BalanceAllowanceParams(asset_type=AssetType.COLLATERAL)
+        else:
+            kwargs: dict[str, Any] = {"asset_type": AssetType.CONDITIONAL}
+            if token_id:
+                kwargs["token_id"] = token_id
+            try:
+                params = BalanceAllowanceParams(**kwargs)
+            except TypeError:
+                kwargs.pop("token_id", None)
+                params = BalanceAllowanceParams(**kwargs)
+
+        raw = client.get_balance_allowance(params)
+        if not isinstance(raw, dict):
+            raw = {}
+        return {
+            "balance": self._balance_raw_to_float(raw.get("balance", 0.0)),
+            "allowance": self._balance_raw_to_float(raw.get("allowance", raw.get("allowances", 0.0))),
+        }
+
+    def _preflight_balance_allowance(
+        self,
+        *,
+        token_id: str,
+        price: float,
+        size: float,
+        side: str,
+    ) -> None:
+        needed = price * size if side == BUY else size
+        try:
+            ba = self.get_balance_allowance(token_id=token_id, side=side)
+        except Exception as exc:
+            raise RuntimeError(f"balance/allowance preflight failed: {exc}") from exc
+
+        balance = ba["balance"]
+        allowance = ba["allowance"]
+        if balance + 1e-9 < needed:
+            raise RuntimeError(
+                f"insufficient {'USDC' if side == BUY else 'token'} balance: "
+                f"balance={balance:.6f} required={needed:.6f}"
+            )
+        if allowance and allowance + 1e-9 < needed:
+            raise RuntimeError(
+                f"insufficient allowance: allowance={allowance:.6f} required={needed:.6f}"
+            )
 
     # ------------------------------------------------------------------
     # Order flow
@@ -333,46 +517,77 @@ class PolymarketClient:
         price: float,
         size: float,
         side: str,
+        order_type: str = "GTC",
+        *,
+        expiration: int | None = None,
+        post_only: bool = False,
+        timeout_sec: float | None = None,
+        check_balance: bool = True,
     ) -> OrderReceipt:
-        """Place a GTC limit order. side must be BUY or SELL."""
-        client = self._require_clob()
+        """Place a CLOB limit order and return structured status.
 
+        GTC/GTD rest on the book. FOK/FAK are immediate modes and should only be
+        used by callers that explicitly opt in. A GTC timeout cancels the order
+        if it has not fully filled.
+        """
+        order_type = order_type.upper()
+        resolved_order_type = self._get_order_type(order_type)
         if side not in (BUY, SELL):
             raise ValueError(f"side must be BUY or SELL, got {side!r}.")
         if price <= 0 or size <= 0:
             raise ValueError("price and size must be positive.")
+        if post_only and order_type not in {"GTC", "GTD"}:
+            raise ValueError("post_only is only supported for GTC/GTD.")
+
+        client = self._require_clob()
+        if check_balance and not self.settings.paper_trading:
+            self._preflight_balance_allowance(token_id=token_id, price=price, size=size, side=side)
 
         LOGGER.info(
-            "Placing limit order | token=%s side=%s price=%.4f size=%.4f",
+            "Placing limit order | token=%s side=%s type=%s price=%.4f size=%.4f post_only=%s",
             token_id,
             side,
+            order_type,
             price,
             size,
+            post_only,
         )
 
-        order_args = OrderArgs(token_id=token_id, price=price, size=size, side=side)
-        signed_order = client.create_order(order_args)
-
-        def _post():
-            return client.post_order(signed_order, OrderType.GTC)
-
-        resp: dict[str, Any] = self._api_call_with_retry(_post, operation=f"post_order({token_id[:12]}...)")
-
-        order_id: str = resp.get("orderID", resp.get("order_id", "unknown"))
-        status: str = resp.get("status", "unknown")
-        receipt = OrderReceipt(
-            order_id=order_id,
-            status=status,
+        order_args = self._build_order_args(
             token_id=token_id,
             price=price,
             size=size,
             side=side,
+            order_type=order_type,
+            expiration=expiration,
+            post_only=post_only,
         )
+        signed_order = client.create_order(order_args)
+
+        def _post():
+            return client.post_order(signed_order, resolved_order_type)
+
+        resp: dict[str, Any] = self._api_call_with_retry(_post, operation=f"post_order({token_id[:12]}...)")
+        receipt = self._normalise_order_receipt(
+            resp if isinstance(resp, dict) else {},
+            token_id=token_id,
+            side=side,
+            price=price,
+            size=size,
+            order_type=order_type,
+        )
+        if receipt.filled_size <= 0 and receipt.status in {"filled", "matched"}:
+            receipt.filled_size = receipt.size
+            receipt.remaining_size = 0.0
         LOGGER.info(
-            "Order placed | id=%s status=%s",
+            "Order submitted | id=%s status=%s filled=%.6f remaining=%.6f",
             receipt.order_id,
             receipt.status,
+            receipt.filled_size,
+            receipt.remaining_size,
         )
+        if timeout_sec is not None and order_type == "GTC":
+            return self.wait_for_fill(receipt.order_id, timeout_sec=timeout_sec, cancel_on_timeout=True, original=receipt)
         return receipt
 
     def cancel_order(self, order_id: str) -> bool:
@@ -397,6 +612,86 @@ class PolymarketClient:
             return orders
         except Exception:
             LOGGER.exception("Failed to fetch open orders.")
+            return []
+
+    def get_order(self, order_id: str) -> dict[str, Any]:
+        """Return one order if the CLOB client exposes an order lookup method."""
+        client = self._require_clob()
+        try:
+            if hasattr(client, "get_order"):
+                resp = client.get_order(order_id)
+            elif hasattr(client, "get_order_by_id"):
+                resp = client.get_order_by_id(order_id)
+            else:
+                return {}
+            return resp if isinstance(resp, dict) else {}
+        except Exception:
+            LOGGER.exception("Failed to fetch order id=%s", order_id)
+            return {}
+
+    def get_order_status(self, order_id: str, original: OrderReceipt | None = None) -> OrderReceipt:
+        """Fetch and normalize current order state."""
+        raw = self.get_order(order_id)
+        if not raw and original is not None:
+            return original
+        token_id = original.token_id if original else ""
+        side = original.side if original else ""
+        price = original.price if original else 0.0
+        size = original.size if original else 0.0
+        order_type = original.order_type if original else "GTC"
+        return self._normalise_order_receipt(
+            raw,
+            token_id=token_id,
+            side=side,
+            price=price,
+            size=size,
+            order_type=order_type,
+        )
+
+    def wait_for_fill(
+        self,
+        order_id: str,
+        *,
+        timeout_sec: float,
+        poll_interval: float = 0.25,
+        cancel_on_timeout: bool = False,
+        original: OrderReceipt | None = None,
+    ) -> OrderReceipt:
+        """Poll an order until filled, terminal, or timeout. Never assumes fill."""
+        deadline = time.monotonic() + max(0.0, timeout_sec)
+        latest = original
+        terminal = {"filled", "matched", "cancelled", "canceled", "failed", "expired", "rejected"}
+
+        while True:
+            latest = self.get_order_status(order_id, original=latest)
+            if latest.status.lower() in terminal:
+                return latest
+            if latest.remaining_size <= 0 < latest.size:
+                latest.status = "filled"
+                latest.filled_size = latest.size
+                return latest
+            if time.monotonic() >= deadline:
+                if cancel_on_timeout:
+                    self.cancel_order(order_id)
+                    latest = self.get_order_status(order_id, original=latest)
+                    if latest.status == (original.status if original else latest.status):
+                        latest.status = "timeout_cancelled"
+                return latest
+            time.sleep(poll_interval)
+
+    def get_positions(self) -> list[dict[str, Any]]:
+        """Return current CLOB positions for inventory reconciliation."""
+        if not _CLOB_AVAILABLE and self._client is None:
+            return []
+        client = self._require_clob()
+        try:
+            if hasattr(client, "get_positions"):
+                resp = client.get_positions()
+            else:
+                return []
+            return resp if isinstance(resp, list) else resp.get("data", [])
+        except Exception:
+            LOGGER.exception("Failed to fetch positions.")
             return []
 
     # ------------------------------------------------------------------

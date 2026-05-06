@@ -9,13 +9,14 @@ from pathlib import Path
 
 from config.settings import Settings, get_settings
 from polymarket.arbitrage import ArbitrageOpportunity, ArbitrageScanner
+from polymarket.arbitrage_executor import ArbitrageExecutor
 from polymarket.client import BUY, SELL, OrderReceipt, PolymarketClient
 from polymarket.gamma_fetcher import GammaFetcher, GammaMarket
 from polymarket.order_manager import OrderRequest, PolymarketOrderManager
 from polymarket.signal import BACKTEST_WIN_RATE, SignalResult, compute_realtime_signal
 from polymarket.virtual_ptb import VirtualPriceToBeatTracker
 from polymarket.quant_indicators import get_quant_feed
-from utils.position_tracker import PositionTracker
+from utils.position_tracker import InventoryClassification, PositionTracker, ReconciliationReport
 from utils.risk_manager import FLOOR_BALANCE, RiskManager, RiskPlan, get_bankroll_tier
 from utils.logger import get_telegram_notifier
 
@@ -77,6 +78,7 @@ class PolymarketTrader:
         self._connected = False
         # Tracking to ensure exactly 1 bet per asset per 5-min window
         self._placed_epochs: dict[str, int] = {}
+        self._market_entry_counts: dict[tuple[str, int], int] = {}
         # Last cycle signal per ticker — read by main.py for CSV logging
         self.last_signals: dict[str, SignalResult] = {}
         # Loss cluster pause tracker
@@ -90,8 +92,10 @@ class PolymarketTrader:
             min_profit_usdc=self.settings.arb_min_profit_usdc,
             fee_buffer=self.settings.arb_fee_buffer,
             slippage_buffer=self.settings.arb_slippage_buffer,
+            fail_risk_buffer=self.settings.arb_fail_risk_buffer,
             max_leg_spread=self.settings.arb_max_leg_spread,
         )
+        self._arb_executor = ArbitrageExecutor(self.client, settings=self.settings, tracker=self.tracker)
         # v3.1: Balance guard pause flag
         self._paused_insufficient_funds = False
         self._last_verified_balance: float = 0.0
@@ -99,6 +103,126 @@ class PolymarketTrader:
         self._panic_sold_epochs: dict[str, int] = {}
         # v3.1: Partial TP tracking (position_id → already took partial)
         self._partial_tp_taken: set[str] = set()
+        self._last_reconciliation: ReconciliationReport | None = None
+
+    def _setting(self, name: str, default: float | int | bool) -> float | int | bool:
+        return getattr(self.settings, name, default)
+
+    def _skip_outcome(
+        self,
+        market: GammaMarket,
+        decision: str,
+        confidence: float,
+        reason: str,
+        risk_plan: RiskPlan | None = None,
+    ) -> TradeOutcome:
+        LOGGER.info(
+            "[ENTRY_SKIP] market=%s decision=%s confidence=%.3f reason=%s",
+            market.market_id, decision, confidence, reason,
+        )
+        return TradeOutcome(
+            market_id=market.market_id,
+            question=market.question,
+            decision=decision,
+            confidence=confidence,
+            risk_plan=risk_plan,
+            receipt=None,
+            skipped=True,
+            skip_reason=reason,
+        )
+
+    def _open_positions_for_market(self, market_id: str) -> list:
+        return [pos for pos in self.tracker.open_positions() if pos.symbol == market_id]
+
+    def _entry_count_for_market(self, market_id: str, epoch_start_ts: int) -> int:
+        return self._market_entry_counts.get((market_id, epoch_start_ts), 0)
+
+    def _record_market_entry(self, market_id: str, epoch_start_ts: int) -> None:
+        key = (market_id, epoch_start_ts)
+        self._market_entry_counts[key] = self._market_entry_counts.get(key, 0) + 1
+
+    def _position_token_id(self, pos) -> str:
+        metadata = getattr(pos, "metadata", None) or {}
+        token_id = metadata.get("token_id")
+        return str(token_id or pos.symbol)
+
+    def _position_mark_price(self, pos) -> float:
+        token_id = self._position_token_id(pos)
+        try:
+            ob = self.client.get_orderbook(token_id)
+            if ob.best_bid > 0:
+                return ob.best_bid
+        except Exception as exc:
+            LOGGER.warning("[MARK_PRICE] failed | position=%s token=%s error=%s", pos.position_id, token_id, exc)
+        return max(0.01, min(0.99, float(pos.entry_price)))
+
+    def _unrealized_pct(self, pos, mark_price: float) -> float:
+        return (mark_price - float(pos.entry_price)) / max(float(pos.entry_price), 1e-8)
+
+    def reconcile_live_positions(self) -> ReconciliationReport:
+        if self.settings.paper_trading:
+            report = self.tracker.reconcile_inventory(
+                polymarket_positions=[],
+                open_orders=[],
+                recently_filled_orders=[],
+            )
+            self._last_reconciliation = report
+            return report
+
+        polymarket_positions = self.client.get_positions()
+        open_orders = self.client.get_open_orders()
+        recent_orders: list[dict] = []
+        for pos in self.tracker.open_positions():
+            if pos.order_id:
+                receipt = self.client.get_order_status(pos.order_id)
+                recent_orders.append({
+                    "order_id": receipt.order_id,
+                    "status": receipt.status,
+                    "outcome": (pos.metadata or {}).get("outcome", ""),
+                    "filled_size": receipt.filled_size,
+                })
+        report = self.tracker.reconcile_inventory(
+            polymarket_positions=polymarket_positions,
+            open_orders=open_orders,
+            recently_filled_orders=recent_orders,
+        )
+        self._last_reconciliation = report
+        return report
+
+    def _block_on_reconciliation_if_needed(self, report: ReconciliationReport) -> bool:
+        if not report.block_new_trading:
+            return False
+
+        LOGGER.critical(
+            "[TRADING_BLOCKED_RECONCILIATION] class=%s reason=%s",
+            report.classification.value,
+            report.reason,
+        )
+        tg = get_telegram_notifier()
+        if tg:
+            tg.send_message(
+                "*TRADING BLOCKED: POSITION RECONCILIATION*\n"
+                f"Class: {report.classification.value}\n"
+                f"Reason: {report.reason}\n"
+                f"Local YES/NO: {report.local_yes:.4f}/{report.local_no:.4f}\n"
+                f"CLOB YES/NO: {report.clob_yes:.4f}/{report.clob_no:.4f}"
+            )
+
+        if report.classification == InventoryClassification.PARTIALLY_HEDGED_ARB:
+            LOGGER.critical(
+                "[PARTIAL_ARB_REQUIRES_UNWIND] yes=%.6f no=%.6f reason=%s",
+                max(report.local_yes, report.clob_yes),
+                max(report.local_no, report.clob_no),
+                "manual_intervention_required_without_liquidity_snapshot",
+            )
+        return True
+
+    def _reconcile_after_order_attempt(self) -> None:
+        try:
+            report = self.reconcile_live_positions()
+            self._block_on_reconciliation_if_needed(report)
+        except Exception as exc:
+            LOGGER.critical("[RECONCILE_AFTER_ORDER_FAILED] %s", exc, exc_info=True)
 
     # ------------------------------------------------------------------
     # Connection
@@ -158,6 +282,25 @@ class PolymarketTrader:
                 tier.description,
                 tier.max_risk_pct * 100, tier.kelly_fraction, tier.min_bet,
             )
+
+    def refresh_live_balance(self) -> float:
+        """Fetch live wallet/CLOB balance and sync every trading component."""
+        if self.settings.paper_trading:
+            return self.settings.account_balance
+        if not self._connected:
+            self._ensure_connected()
+            return self.settings.account_balance
+
+        live_balance = self.client.get_usdc_balance()
+        self._last_verified_balance = live_balance
+        if abs(live_balance - float(self.settings.account_balance)) >= 0.0001:
+            LOGGER.info(
+                "[BALANCE_REFRESH] Balance changed $%.4f -> $%.4f",
+                float(self.settings.account_balance),
+                live_balance,
+            )
+        self._apply_balance(live_balance)
+        return live_balance
 
     # ------------------------------------------------------------------
     # Market selection
@@ -262,7 +405,22 @@ class PolymarketTrader:
             return ArbitrageOpportunity(ticker=ticker, reason="missing_token_ids")
 
         try:
-            return self._arb_scanner.scan(ticker, token_ids[0], token_ids[1])
+            opp = self._arb_scanner.scan(ticker, token_ids[0], token_ids[1], market_id=f"pm-5m-{ticker.lower()}")
+            if self.settings.arb_auto_execute:
+                seconds_remaining = self.ptb_tracker.get_state(ticker).seconds_remaining
+                self._arb_executor.cancel_stale_orders_if_needed(seconds_remaining)
+            if self.settings.arb_auto_execute and opp.executable:
+                seconds_remaining = self.ptb_tracker.get_state(ticker).seconds_remaining
+                result = self._arb_executor.execute_buy_both(
+                    opp,
+                    bankroll=float(self.settings.account_balance),
+                    seconds_remaining=seconds_remaining,
+                )
+                LOGGER.info(
+                    "[ARB_EXEC_RESULT] ticker=%s success=%s reason=%s yes=%.6f no=%.6f",
+                    ticker, result.success, result.reason, result.yes_filled, result.no_filled,
+                )
+            return opp
         except Exception as exc:
             LOGGER.warning("[ARB] %s scan failed: %s", ticker, exc)
             return ArbitrageOpportunity(ticker=ticker, reason=f"scan_failed: {exc}")
@@ -346,6 +504,35 @@ class PolymarketTrader:
         # 4. SKIP GUARDS (Dashboard will show signal/conf even if skipped)
         # ======================================================================
 
+        entry_cutoff = int(self._setting("execution_entry_cutoff_seconds", 90))
+        if ptb_info.seconds_remaining < entry_cutoff:
+            return self._skip_outcome(
+                market,
+                "skip",
+                confidence,
+                f"Entry cutoff: {ptb_info.seconds_remaining}s < {entry_cutoff}s",
+            )
+
+        max_active_per_market = int(self._setting("max_active_positions_per_market", 1))
+        active_for_market = self._open_positions_for_market(market.market_id)
+        if len(active_for_market) >= max_active_per_market:
+            return self._skip_outcome(
+                market,
+                "skip",
+                confidence,
+                f"Max active positions per market reached ({len(active_for_market)}/{max_active_per_market})",
+            )
+
+        max_entries_per_market = int(self._setting("max_entries_per_market", 1))
+        market_entry_count = self._entry_count_for_market(market.market_id, ptb_info.epoch_start_ts)
+        if market_entry_count >= max_entries_per_market:
+            return self._skip_outcome(
+                market,
+                "skip",
+                confidence,
+                f"Max entries per market reached ({market_entry_count}/{max_entries_per_market}) for epoch {ptb_info.epoch_start_ts}",
+            )
+
         # Single Bet Per Window Guard
         if self._placed_epochs.get(ticker) == ptb_info.epoch_start_ts:
             LOGGER.info("[SKIP] %s already placed a bet for epoch %s", ticker, ptb_info.epoch_start_ts)
@@ -356,15 +543,16 @@ class PolymarketTrader:
             )
 
         # v3.2: Entry Timing Gate
-        if ptb_info.seconds_remaining < self.settings.entry_min_seconds_remaining:
+        legacy_min_seconds = int(self._setting("entry_min_seconds_remaining", 30))
+        if ptb_info.seconds_remaining < legacy_min_seconds:
             LOGGER.info(
                 "[ENTRY_TIMING] %s SKIP — only %ds remaining < %ds minimum",
-                ticker, ptb_info.seconds_remaining, self.settings.entry_min_seconds_remaining,
+                ticker, ptb_info.seconds_remaining, legacy_min_seconds,
             )
             return TradeOutcome(
                 market_id=market.market_id, question=market.question, decision="skip",
                 confidence=confidence, risk_plan=None, receipt=None, skipped=True,
-                skip_reason=f"Entry timing: {ptb_info.seconds_remaining}s < {self.settings.entry_min_seconds_remaining}s min",
+                skip_reason=f"Entry timing: {ptb_info.seconds_remaining}s < {legacy_min_seconds}s min",
             )
 
         # v3.2: Panic Sell Cooldown
@@ -428,7 +616,7 @@ class PolymarketTrader:
 
         request = OrderRequest(
             market_id=market.market_id,
-            side=decision.upper(),
+            side=signal.side,
             entry_price=entry_price,
             win_rate=confidence,
             reward_risk_ratio=2.0,
@@ -447,6 +635,22 @@ class PolymarketTrader:
                 receipt=None,
                 skipped=True,
                 skip_reason="Risk plan returned zero position size — skipping.",
+            )
+
+        max_risk_per_market = float(self._setting("max_risk_per_market", 0.20))
+        current_market_exposure = sum(pos.notional_size for pos in self._open_positions_for_market(market.market_id))
+        max_market_exposure = current_balance * max_risk_per_market
+        if current_market_exposure + risk_plan.notional_size > max_market_exposure:
+            return self._skip_outcome(
+                market,
+                decision,
+                confidence,
+                (
+                    "Max risk per market exceeded: "
+                    f"${current_market_exposure + risk_plan.notional_size:.4f} > "
+                    f"${max_market_exposure:.4f} ({max_risk_per_market:.0%} bankroll)"
+                ),
+                risk_plan=risk_plan,
             )
 
         # Portfolio-level gate: check tracker limits before placing order
@@ -497,6 +701,11 @@ class PolymarketTrader:
                 LOGGER.warning("[LiveOrder] %s — no real token_id cached, using synthetic (will fail)", ticker)
 
         # v3.1: Balance Guard — verify funds before every order
+        tids = self._real_token_ids.get(ticker)
+        if tids:
+            clob_token_id = tids[0] if signal.side == "YES" else tids[1]
+            LOGGER.info("[OrderToken] %s outcome=%s token_id=%s...", ticker, signal.side, clob_token_id[:16])
+
         if not self._verify_balance_for_order(risk_plan.notional_size, ticker):
             return TradeOutcome(
                 market_id=market.market_id, question=market.question,
@@ -507,7 +716,7 @@ class PolymarketTrader:
 
         receipt = self._submit_order(
             market_id=clob_token_id,
-            side=decision.upper(),
+            side=BUY,
             price=entry_price,
             size=risk_plan.position_size,
             tier_label=tier.label,
@@ -522,11 +731,17 @@ class PolymarketTrader:
                 entry_price=entry_price,
                 size=risk_plan.position_size,
                 stop_loss=risk_plan.stop_loss_price,
-                take_profit=entry_price * (1 + self.settings.default_take_profit_pct),
+                take_profit=entry_price * (1 + float(self._setting("execution_take_profit_pct", 0.10))),
                 order_id=receipt.order_id,
-                metadata={"strategy": signal.strategy},
+                metadata={"strategy": signal.strategy, "token_id": clob_token_id, "outcome": signal.side},
             )
             self._placed_epochs[ticker] = ptb_info.epoch_start_ts
+            self._record_market_entry(market.market_id, ptb_info.epoch_start_ts)
+            LOGGER.info(
+                "[ENTRY] market=%s token=%s outcome=%s action=BUY entry=%.4f size=%.6f cost=%.4f",
+                market.market_id, clob_token_id, signal.side, entry_price,
+                risk_plan.position_size, risk_plan.notional_size,
+            )
 
             bet_size    = risk_plan.notional_size
             edge_pct    = quant_edge * 100
@@ -605,6 +820,66 @@ class PolymarketTrader:
         LOGGER.info("[BALANCE_GUARD] %s OK — balance $%.2f >= cost $%.2f", ticker, live_balance, cost_needed)
         return True
 
+    def _close_position_with_retry(
+        self,
+        pos,
+        reason: str,
+        exit_price: float | None = None,
+    ) -> bool:
+        token_id = self._position_token_id(pos)
+        price = exit_price if exit_price is not None else self._position_mark_price(pos)
+        price = max(0.01, min(0.99, float(price)))
+        attempts = int(self._setting("close_order_retry_attempts", 3))
+        delay = float(self._setting("close_order_retry_delay_seconds", 0.5))
+
+        for attempt in range(1, attempts + 1):
+            receipt = self._submit_order(
+                market_id=token_id,
+                side=SELL,
+                price=price,
+                size=pos.size,
+            )
+            if receipt is not None:
+                self.tracker.close_position(pos.position_id, price, reason=reason)
+                pnl = (price - pos.entry_price) * pos.size
+                self._risk_mgr.record_result(won=pnl >= 0, pnl=abs(pnl))
+                LOGGER.warning(
+                    "[%s] closed | position=%s market=%s token=%s price=%.4f size=%.6f attempt=%d/%d pnl=%.4f",
+                    reason.upper(), pos.position_id, pos.symbol, token_id, price, pos.size,
+                    attempt, attempts, pnl,
+                )
+                return True
+
+            LOGGER.error(
+                "[FAILED_ORDER] close failed | reason=%s position=%s market=%s token=%s attempt=%d/%d price=%.4f size=%.6f",
+                reason, pos.position_id, pos.symbol, token_id, attempt, attempts, price, pos.size,
+            )
+            if attempt < attempts:
+                time.sleep(delay)
+
+        LOGGER.critical(
+            "[CRITICAL_CLOSE_FAILED] position still open after %d attempts | reason=%s position=%s market=%s token=%s",
+            attempts, reason, pos.position_id, pos.symbol, token_id,
+        )
+        return False
+
+    def enforce_pre_close_exits(self, countdown: int) -> None:
+        force_exit_seconds = int(self._setting("execution_force_exit_seconds", 60))
+        if countdown > force_exit_seconds:
+            return
+
+        open_pos = self.tracker.open_positions()
+        if not open_pos:
+            return
+
+        for pos in open_pos:
+            exit_price = self._position_mark_price(pos)
+            LOGGER.critical(
+                "[FORCED_EXIT] market=%s position=%s countdown=%ds <= %ds exit_price=%.4f",
+                pos.symbol, pos.position_id, countdown, force_exit_seconds, exit_price,
+            )
+            self._close_position_with_retry(pos, reason="forced_exit", exit_price=exit_price)
+
     # ------------------------------------------------------------------
     # v3.1: Dynamic Panic Sell
     # ------------------------------------------------------------------
@@ -659,7 +934,7 @@ class PolymarketTrader:
             fair_value = 0.01
             ob_ok      = False
             try:
-                ob = self.client.get_orderbook(pos.symbol)
+                ob = self.client.get_orderbook(self._position_token_id(pos))
                 if ob.best_bid > 0 and ob.best_ask > 0:
                     exit_price = ob.best_bid
                     fair_value = (ob.best_bid + ob.best_ask) / 2.0
@@ -698,16 +973,7 @@ class PolymarketTrader:
                 pos.side, ticker, countdown, window_delta, exit_price, fair_value, slippage,
             )
 
-            self._submit_order(
-                market_id=pos.symbol,
-                side="SELL" if pos.side == "BUY" else "BUY",
-                price=exit_price,
-                size=pos.size,
-            )
-            self.tracker.close_position(pos.position_id, exit_price, reason="panic_sell")
-
-            pnl = pos.size * abs(pos.entry_price - exit_price)
-            self._risk_mgr.record_result(won=False, pnl=pnl)
+            self._close_position_with_retry(pos, reason="panic_sell", exit_price=exit_price)
 
             epoch_ts = int(time.time())
             epoch_ts = epoch_ts - (epoch_ts % 300)
@@ -737,6 +1003,25 @@ class PolymarketTrader:
         open_pos = self.tracker.open_positions()
         if not open_pos:
             return
+
+        stop_loss_pct = float(self._setting("execution_stop_loss_pct", 0.08))
+        for pos in open_pos:
+            mark_price = self._position_mark_price(pos)
+            unrealized_pct = self._unrealized_pct(pos, mark_price)
+            ticker = pos.symbol.replace("pm-5m-", "").upper()
+            if unrealized_pct <= -stop_loss_pct:
+                LOGGER.warning(
+                    "[STOP_LOSS] market=%s position=%s ticker=%s unrealized=%.2f%% <= -%.2f%% exit_price=%.4f",
+                    pos.symbol, pos.position_id, ticker, unrealized_pct * 100,
+                    stop_loss_pct * 100, mark_price,
+                )
+                self._close_position_with_retry(pos, reason="stop_loss", exit_price=mark_price)
+            else:
+                LOGGER.debug(
+                    "[STOP_LOSS] hold | market=%s position=%s unrealized=%.2f%% limit=-%.2f%%",
+                    pos.symbol, pos.position_id, unrealized_pct * 100, stop_loss_pct * 100,
+                )
+        return
 
         current_balance = self.settings.account_balance
         tier = get_bankroll_tier(current_balance)
@@ -835,6 +1120,25 @@ class PolymarketTrader:
         open_pos = self.tracker.open_positions()
         if not open_pos:
             return
+
+        take_profit_pct = float(self._setting("execution_take_profit_pct", 0.10))
+        for pos in open_pos:
+            mark_price = self._position_mark_price(pos)
+            unrealized_pct = self._unrealized_pct(pos, mark_price)
+            ticker = pos.symbol.replace("pm-5m-", "").upper()
+            if unrealized_pct >= take_profit_pct:
+                LOGGER.info(
+                    "[TAKE_PROFIT] market=%s position=%s ticker=%s unrealized=%.2f%% >= %.2f%% exit_price=%.4f",
+                    pos.symbol, pos.position_id, ticker, unrealized_pct * 100,
+                    take_profit_pct * 100, mark_price,
+                )
+                self._close_position_with_retry(pos, reason="take_profit", exit_price=mark_price)
+            else:
+                LOGGER.debug(
+                    "[TAKE_PROFIT] hold | market=%s position=%s unrealized=%.2f%% target=%.2f%%",
+                    pos.symbol, pos.position_id, unrealized_pct * 100, take_profit_pct * 100,
+                )
+        return
 
         tp_partial = self.settings.tp_partial_pct
         tp_full = self.settings.tp_full_pct
@@ -1071,21 +1375,28 @@ class PolymarketTrader:
                 price=live_limit_price,
                 size=size,
                 side=side,
+                filled_size=size,
+                remaining_size=0.0,
+                created_at=datetime.now().isoformat(),
+                order_type="GTC",
             )
 
         clob_side = BUY if side == "BUY" else SELL
         try:
-            return self.client.place_limit_order(
+            receipt = self.client.place_limit_order(
                 token_id=market_id,
                 price=live_limit_price,
                 size=size,
                 side=clob_side,
             )
+            self._reconcile_after_order_attempt()
+            return receipt
         except Exception:
             LOGGER.exception(
-                "Order submission failed | market=%s side=%s price=%.4f size=%.6f",
+                "[FAILED_ORDER] Order submission failed | market=%s side=%s price=%.4f size=%.6f",
                 market_id, side, live_limit_price, size,
             )
+            self._reconcile_after_order_attempt()
             return None
 
     # ------------------------------------------------------------------
@@ -1266,6 +1577,10 @@ class PolymarketTrader:
             return []
 
         self._ensure_connected()
+        if not self.settings.paper_trading:
+            report = self.reconcile_live_positions()
+            if self._block_on_reconciliation_if_needed(report):
+                return []
         self._check_stalled_positions()
         markets = self._select_markets(top_n=top_n)
 

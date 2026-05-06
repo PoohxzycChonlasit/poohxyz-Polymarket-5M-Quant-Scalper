@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 from polymarket.client import OrderbookSnapshot, PolymarketClient
 
@@ -8,6 +9,7 @@ from polymarket.client import OrderbookSnapshot, PolymarketClient
 @dataclass(slots=True)
 class ArbitrageOpportunity:
     ticker: str
+    market_id: str = ""
     yes_token_id: str = ""
     no_token_id: str = ""
     yes_bid: float = 0.0
@@ -23,10 +25,15 @@ class ArbitrageOpportunity:
     gross_edge: float = 0.0
     exit_edge: float = 0.0
     net_edge: float = 0.0
+    exit_net_edge: float = 0.0
+    total_entry_buffer: float = 0.0
+    total_exit_buffer: float = 0.0
     max_size: float = 0.0
     est_profit: float = 0.0
+    est_exit_profit: float = 0.0
     executable: bool = False
     action: str = "WAIT"
+    opportunity_type: Literal["BUY_BOTH_ARB", "EXIT_ARB", "WAIT"] = "WAIT"
     fill_risk: str = "UNKNOWN"
     reason: str = "missing_orderbook"
 
@@ -44,6 +51,7 @@ class ArbitrageScanner:
         min_profit_usdc: float = 0.02,
         fee_buffer: float = 0.002,
         slippage_buffer: float = 0.003,
+        fail_risk_buffer: float = 0.003,
         max_leg_spread: float = 0.08,
     ) -> None:
         self.client = client
@@ -51,11 +59,19 @@ class ArbitrageScanner:
         self.min_profit_usdc = min_profit_usdc
         self.fee_buffer = fee_buffer
         self.slippage_buffer = slippage_buffer
+        self.fail_risk_buffer = fail_risk_buffer
         self.max_leg_spread = max_leg_spread
 
-    def scan(self, ticker: str, yes_token_id: str, no_token_id: str) -> ArbitrageOpportunity:
+    def scan(
+        self,
+        ticker: str,
+        yes_token_id: str,
+        no_token_id: str,
+        market_id: str = "",
+    ) -> ArbitrageOpportunity:
         opp = ArbitrageOpportunity(
             ticker=ticker.upper(),
+            market_id=market_id,
             yes_token_id=yes_token_id,
             no_token_id=no_token_id,
         )
@@ -98,9 +114,13 @@ class ArbitrageScanner:
         opp.bid_sum = opp.yes_bid + opp.no_bid if opp.yes_bid > 0 and opp.no_bid > 0 else 0.0
         opp.gross_edge = 1.0 - opp.ask_sum
         opp.exit_edge = opp.bid_sum - 1.0 if opp.bid_sum > 0 else 0.0
-        opp.net_edge = opp.gross_edge - self.fee_buffer - self.slippage_buffer
+        opp.total_entry_buffer = self.fee_buffer + self.slippage_buffer + self.fail_risk_buffer
+        opp.total_exit_buffer = self.fee_buffer + self.slippage_buffer
+        opp.net_edge = opp.gross_edge - opp.total_entry_buffer
+        opp.exit_net_edge = opp.exit_edge - opp.total_exit_buffer if opp.bid_sum > 0 else 0.0
         opp.max_size = min(opp.yes_ask_size, opp.no_ask_size)
         opp.est_profit = max(0.0, opp.net_edge * opp.max_size)
+        opp.est_exit_profit = max(0.0, opp.exit_net_edge * min(opp.yes_bid_size, opp.no_bid_size))
 
         widest_spread = max(yes_ob.spread, no_ob.spread)
         if widest_spread <= 0.02 and opp.max_size >= 10:
@@ -116,14 +136,17 @@ class ArbitrageScanner:
                 opp.reason = f"leg_spread={widest_spread:.4f}>{self.max_leg_spread:.4f}"
                 return
             opp.executable = True
-            opp.action = "BUY_BOTH"
+            opp.action = "BUY_BOTH_ARB"
+            opp.opportunity_type = "BUY_BOTH_ARB"
             opp.reason = "locked_profit_detected"
             return
 
-        if opp.exit_edge > 0:
+        if opp.exit_net_edge > 0:
             opp.action = "EXIT_ARB"
+            opp.opportunity_type = "EXIT_ARB"
             opp.reason = "bid_sum_above_one_requires_inventory"
             return
 
         opp.action = "WAIT"
+        opp.opportunity_type = "WAIT"
         opp.reason = "net_edge_below_threshold"

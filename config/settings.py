@@ -103,12 +103,21 @@ class Settings(BaseSettings):
     snipe_min_edge: float = 0.30            # Min relative misprice to trigger snipe entry
     stall_exit_seconds: int = 180           # Exit underwater position after N seconds (MR needs time to play out)
 
-    arb_display_enabled: bool = True        # Scan/display YES+NO locked-profit arbitrage; no auto execution
-    arb_min_net_edge: float = 0.005         # Minimum net edge after buffers before terminal marks BUY_BOTH
-    arb_min_profit_usdc: float = 0.02       # Ignore tiny opportunities below this estimated profit
+    arb_display_enabled: bool = True        # Scan/display YES+NO locked-profit arbitrage
+    arb_auto_execute: bool = False          # Execution must be explicitly enabled
+    arb_min_net_edge: float = 0.010         # Minimum net edge after buffers before terminal marks BUY_BOTH_ARB
+    arb_min_profit_usdc: float = 0.02       # Paper-mode minimum estimated profit
+    arb_live_min_profit_usdc: float = 0.05  # Live-mode minimum estimated profit
     arb_fee_buffer: float = 0.002           # Conservative fee/protocol buffer per share
     arb_slippage_buffer: float = 0.003      # Conservative execution/slippage buffer per share
-    arb_max_leg_spread: float = 0.08        # Skip arb if either YES/NO orderbook spread is wider than this
+    arb_fail_risk_buffer: float = 0.003     # Extra buffer for second-leg/unwind risk
+    arb_max_leg_spread: float = 0.03        # Skip arb if either YES/NO orderbook spread is wider than this
+    arb_entry_min_seconds_remaining: int = 90
+    arb_force_cancel_seconds_remaining: int = 60
+    arb_leg_fill_timeout_sec: float = 3.0
+    arb_second_leg_retry: int = 2
+    arb_unwind_on_partial_fill: bool = True
+    arb_max_active_markets_small_bankroll: int = 1
 
     # ── Take Profit & Let Profit Run (v3.1) ────────────────────────────────────
     tp_partial_pct: float = 0.05            # Partial TP at 5% unrealized profit (sell 50%)
@@ -121,7 +130,16 @@ class Settings(BaseSettings):
     panic_sell_delta_threshold: float = 5.0 # Min oracle delta ($) to consider position weak/uncertain
 
     # ── v3.2: Advanced Trading Optimization ───────────────────────────────────
-    entry_min_seconds_remaining: int = 30   # Reduced from 60s: more opportunities near the end of window
+    entry_min_seconds_remaining: int = 30   # Legacy minimum; execution_entry_cutoff_seconds is the hard safety gate
+    execution_entry_cutoff_seconds: int = 90
+    execution_force_exit_seconds: int = 60
+    execution_take_profit_pct: float = 0.10
+    execution_stop_loss_pct: float = 0.08
+    max_active_positions_per_market: int = 1
+    max_entries_per_market: int = 1
+    max_risk_per_market: float = 0.20
+    close_order_retry_attempts: int = 3
+    close_order_retry_delay_seconds: float = 0.5
     min_shares_per_order: int = 1           # User Requested: allow minimum 1 share (dynamic 1-5)
     dynamic_tp_enabled: bool = True         # Auto-adjust TP% when entry price is better than expected
     dynamic_tp_boost_factor: float = 0.5    # TP boost = advantage% × this factor
@@ -217,6 +235,40 @@ class Settings(BaseSettings):
             raise ValueError(
                 f"max_daily_drawdown={v:.3f} must be between 0.01 (1%) and 0.50 (50%)"
             )
+        return v
+
+    @field_validator(
+        "execution_take_profit_pct",
+        "execution_stop_loss_pct",
+        "max_risk_per_market",
+        "arb_min_net_edge",
+        "arb_min_profit_usdc",
+        "arb_live_min_profit_usdc",
+        "arb_fee_buffer",
+        "arb_slippage_buffer",
+        "arb_fail_risk_buffer",
+        "arb_max_leg_spread",
+    )
+    @classmethod
+    def validate_execution_fraction(cls, v: float) -> float:
+        if not (0 < v <= 1.0):
+            raise ValueError(f"execution risk fraction={v:.3f} must be within (0, 1].")
+        return v
+
+    @field_validator(
+        "execution_entry_cutoff_seconds",
+        "execution_force_exit_seconds",
+        "max_active_positions_per_market",
+        "max_entries_per_market",
+        "close_order_retry_attempts",
+        "arb_entry_min_seconds_remaining",
+        "arb_force_cancel_seconds_remaining",
+        "arb_max_active_markets_small_bankroll",
+    )
+    @classmethod
+    def validate_positive_int(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError(f"execution integer setting={v} must be positive.")
         return v
 
     @field_validator("crypto_pairs", mode="before")

@@ -114,11 +114,12 @@ class ArbitrageScannerTests(unittest.TestCase):
         opp = scanner.scan("BTC", "yes-token", "no-token")
 
         self.assertTrue(opp.executable)
-        self.assertEqual(opp.action, "BUY_BOTH")
+        self.assertEqual(opp.action, "BUY_BOTH_ARB")
+        self.assertEqual(opp.opportunity_type, "BUY_BOTH_ARB")
         self.assertAlmostEqual(opp.ask_sum, 0.97)
-        self.assertAlmostEqual(opp.net_edge, 0.025)
+        self.assertAlmostEqual(opp.net_edge, 0.022)
         self.assertAlmostEqual(opp.max_size, 15.0)
-        self.assertAlmostEqual(opp.est_profit, 0.375)
+        self.assertAlmostEqual(opp.est_profit, 0.33)
 
     def test_scan_waits_when_net_edge_is_below_threshold(self) -> None:
         client = MagicMock()

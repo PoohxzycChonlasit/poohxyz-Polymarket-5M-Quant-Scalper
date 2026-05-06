@@ -1,126 +1,135 @@
-# PolyTrade Crypto Scalper — Codex Instructions
+# PolyTrade Crypto Scalper - Codex Instructions
 
-> Auto-loaded every session. Keep this file accurate and up-to-date.
+This file is auto-loaded for future AI sessions. Keep it current and safety-focused.
 
----
+## Project Goal
 
-## Project Identity
+Build and operate a Python trading bot for Polymarket BTC/ETH 5-minute binary prediction markets, with paper-first validation and strict risk controls before any live execution.
 
-Algorithmic trading bot — Polymarket 5-min BTC/ETH binary prediction markets + crypto scalping.
-**Validated strategy:** Counter-momentum mean reversion. 60d backtest ETH: +320%, Sharpe 0.54, Sortino 1.51, WR 54.3%, MaxDD 20.5%.
-**Current status:** Backtest passed (ETH). Paper trade 48h required → then get MATIC → then live.
+Use `docs/quant_agent_setup_md/` as the operating system for AI work on this repo.
 
-Full context: `CURRENT_PROJECT_STATUS.md` | Strategy deep-dive: `research/OVERVIEW.md`
+Primary references:
 
----
+- `CURRENT_PROJECT_STATUS.md`
+- `docs/PROJECT_STRUCTURE.md`
+- `docs/PROJECT_CLEANUP_REPORT.md`
+- latest real daily note in `research/daily/`
+- `research/OVERVIEW.md` for historical strategy context
 
-## Session Startup Checklist
+## Session Startup
 
-When starting a new session, always do this first (in parallel):
-1. Read `CURRENT_PROJECT_STATUS.md` — know where we left off
-2. Read latest `research/daily/YYYY-MM-DD.md` — yesterday's notes
-3. Run smoke test if strategy code was changed: `python main.py --mode polymarket-backtest --days 3`
+When starting work, read these first:
 
----
+1. `CURRENT_PROJECT_STATUS.md`
+2. latest real file in `research/daily/YYYY-MM-DD.md`
+3. `docs/PROJECT_STRUCTURE.md`
+4. `docs/PROJECT_CLEANUP_REPORT.md` if the task touches structure or cleanup
 
-## Key Commands
+Run a smoke test only when strategy or import paths changed:
 
 ```bash
-# Daily operations
-python main.py --mode polymarket-realtime --interval 60   # Live/paper trading loop
-python daily_report.py                                     # Today's P&L from scan logs
-python polymarket/five_min_monitor.py --interval 30       # Live market monitor
-
-# Backtesting
-python main.py --mode polymarket-backtest --days 60        # Full 60-day backtest
-python main.py --mode polymarket-backtest --days 3         # Quick smoke test (fast)
-
-# Dashboard
-python main.py --mode polymarket-5m-dashboard             # Streamlit backtest dashboard
-
-# Tests
-pytest tests/ -v                                           # Full test suite
-python -c "from polymarket.backtester_5m import PolymarketBacktester5m; print('OK')"
+python main.py --mode polymarket-backtest --days 3 --asset BTC
 ```
 
----
+## Canonical Runtime Path
 
-## Critical Files
+Main Polymarket paper/live loop:
+
+```bash
+python main.py --mode polymarket-realtime --interval 60
+```
+
+The command name is not enough to guarantee paper mode. Always inspect `.env` and `config/settings.py` before live-risk work.
+
+## Active Files
 
 | File | Purpose |
 |------|---------|
-| `polymarket/backtester_5m.py` | Core strategy — `_compute_signal()` is the source of truth |
-| `utils/risk_manager.py` | Kelly sizing + FLOOR_BALANCE=$5 hard stop |
-| `polymarket/trader.py` | Live trading loop |
-| `polymarket/client.py` | Wallet auth + balance fetch |
-| `config/settings.py` | All env vars (pydantic v2) |
-| `.env` | Private keys — NEVER commit |
+| `main.py` | CLI dispatcher and realtime loop orchestration. |
+| `config/settings.py` | Environment settings and validation. |
+| `polymarket/trader.py` | Main Polymarket trading coordinator. |
+| `polymarket/client.py` | CLOB auth, balances, orders, redemption helpers. |
+| `polymarket/gamma_fetcher.py` | Market/event/token discovery. |
+| `polymarket/market_feed.py` | Binance feed singleton. |
+| `polymarket/oracle_price_feed.py` | Oracle/PTB price path used by trader. |
+| `polymarket/virtual_ptb.py` | Virtual price-to-beat tracker. |
+| `polymarket/signal.py` | Realtime signal logic. |
+| `polymarket/backtester_5m.py` | Backtest signal/performance path. |
+| `polymarket/order_manager.py` | Converts signal/risk inputs into order risk plans. |
+| `polymarket/realtime_logger.py` | Scan/trade logging. |
+| `utils/risk_manager.py` | Canonical Polymarket risk policy. |
+| `utils/position_tracker.py` | Position and drawdown state. |
+| `utils/display.py` | Terminal display. |
+| `utils/telegram_reporter.py` | Telegram alerts and reports. |
 
----
+## Secondary Or Experimental Paths
 
-## Strategy Rules (DO NOT CHANGE without backtest)
+Keep these, but do not treat them as canonical live Polymarket execution:
 
+- `hft_paper_run.py` - active HFT paper simulation utility.
+- `main.py --mode hft` and `hft/` - experimental HFT engine; paper-first only.
+- `crypto_scalper/` - separate crypto scalper path.
+- `dashboard/` and `web-dashboard/` - overlapping dashboards; keep until a dedicated consolidation task.
+- `polymarket/five_min_monitor.py` - standalone monitor.
+
+## Files And Data Not To Touch Casually
+
+Do not delete, rewrite, or archive these in cleanup tasks:
+
+- `.env`
+- `.env.example`
+- `config/`
+- `runtime/`
+- `logs/`
+- `logs_vps/`
+- `backtest_results/`
+- trade logs and scan logs
+- wallet/API credential helpers
+- strategy research records
+
+Do not edit private keys, wallet addresses, or live flags unless the user explicitly asks and understands the live-risk impact.
+
+## Safety Rules
+
+- Do not change trading strategy logic during cleanup tasks.
+- Any signal change must update both `polymarket/signal.py` and `polymarket/backtester_5m.py`.
+- Any signal change requires a backtest before promotion.
+- Risk and exit safety outrank new strategy ideas.
+- Keep `utils/risk_manager.py` canonical for Polymarket risk.
+- Keep `hft/risk_manager.py` scoped to HFT unless a dedicated unification task is opened.
+- Never bypass floor balance, single-trade cap, or daily drawdown checks.
+- Never promote HFT/live behavior from paper results alone.
+- If `.env` has `PAPER_TRADING=false` or `DRY_RUN=false`, treat the repo as live-risk until proven otherwise.
+
+## Cleanup Rules
+
+- Do not delete files immediately.
+- Move clearly unused or stale files to `archive/legacy/` first.
+- Do not move runtime logs, trade logs, backtest results, or config files unless clearly duplicated and safe.
+- Keep imports working after any move.
+- Update `docs/PROJECT_CLEANUP_REPORT.md` for cleanup decisions.
+- Update `docs/PROJECT_STRUCTURE.md` when the main path or data flow changes.
+- Update `README.md` only for user-facing command/path changes.
+
+## Testing Commands
+
+```bash
+# Full test suite
+python -m pytest tests/ -q
+
+# Import smoke
+python -c "from polymarket.backtester_5m import PolymarketBacktester5m; print('OK')"
+
+# Strategy smoke when strategy/import paths changed
+python main.py --mode polymarket-backtest --days 3 --asset BTC
+
+# Main loop; verify .env first
+python main.py --mode polymarket-realtime --interval 60
 ```
-momentum_pct = (candle_open - close_3_candles_ago) / close_3_candles_ago * 100
 
-if momentum_pct > +0.40%  → bet NO   (mean reversion down)
-if momentum_pct < -0.40%  → bet YES  (mean reversion up)
-if |momentum_pct| < 0.40% → SKIP
+## Known Manual Review Items
 
-Threshold 0.40% is optimal (tested: 0.30%→Sharpe 0.77, 0.40%→Sharpe 1.18)
-```
-
-Any signal change → must run `--days 60 --asset ETH` backtest → must pass: Sortino>1.0, Sharpe>0.4, WinRate>51%, MaxDD<25%
-(Binary markets have high variance → use Sortino not Sharpe as primary metric)
-
----
-
-## Hard Limits (Never Override in Code)
-
-- `FLOOR_BALANCE = $5.00` — stop all trading if balance drops below
-- `HARD_CAP_SINGLE_TRADE = 3%` of bankroll per trade
-- `HARD_DAILY_DRAWDOWN = 10%` — stop for the day if hit
-- `PAPER_TRADING=true` in .env by default — must explicitly set false for live
-
----
-
-## Wallet Info
-
-- **Wallet:** `0x645a661bcf56c28297538848b6c519e378e833e2`
-- **Balance:** ~$8.82 USDC (native, Polygon)
-- **Gas:** MATIC needed before live trading (currently 0)
-- **Tier:** micro ($0–$10), max risk 0.5%/trade, min bet $0.05
-
----
-
-## Known Issues (Do Not Forget)
-
-| Issue | File | Priority |
-|-------|------|---------|
-| MATIC = 0 — can't place orders | wallet | HIGH — add ~0.5 MATIC |
-| Paper trading not run yet | — | HIGH — run 48h before live |
-| WebSocket listener incomplete | `polymarket/websocket_listener.py` | MEDIUM |
-| Crypto scalper never backtested | `crypto_scalper/` | MEDIUM |
-| Sortino overflow in 30d backtest | `backtester_5m.py` display | LOW |
-
----
-
-## Coding Rules
-
-- No comments unless the WHY is non-obvious
-- No extra abstractions beyond what the task needs
-- Any change to signal logic → update BOTH `backtester_5m.py` AND `polymarket/signal.py`
-- After any file deletion → update `CURRENT_PROJECT_STATUS.md` file structure section
-- Daily work log → `research/daily/YYYY-MM-DD.md`
-
----
-
-## Bankroll Tiers
-
-| Tier | Balance | Max Risk/Trade | Min Bet |
-|------|---------|---------------|---------|
-| micro | $0–$10 | 0.5% | $0.05 |
-| small | $10–$100 | 0.75% | $0.10 |
-| conservative | $100–$1K | 1.0% | $0.50 |
-| balanced | $1K–$10K | 1.25% | $2.00 |
-| growth | $10K+ | 1.5% | $5.00 |
+- Confirm paper/live flags before any operation.
+- Review recent live order failures where `NO` entries appear to route through a `SELL` path without inventory.
+- Resolve drift between `README.md`, `CURRENT_PROJECT_STATUS.md`, and older research docs about the active strategy.
+- Review `CLAUDE.md`, `research/FOR_OTHER_AI.md`, `PROJECT_RULES.md`, and `ROADMAP.md` before archiving or rewriting.
