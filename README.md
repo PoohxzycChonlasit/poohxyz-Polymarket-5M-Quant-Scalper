@@ -6,6 +6,26 @@
 
 ---
 
+## Current Operating Docs
+
+Use these files as the current map before changing or running the bot:
+
+- `AGENTS.md` - safety rules and active files for AI agents.
+- `docs/quant_agent_setup_md/` - quant-agent operating system.
+- `docs/PROJECT_STRUCTURE.md` - current data flow, risk flow, execution flow, and logging flow.
+- `docs/PROJECT_CLEANUP_REPORT.md` - cleanup findings, archived files, and manual review items.
+- `CURRENT_PROJECT_STATUS.md` - latest project status.
+
+Canonical Polymarket runtime path:
+
+```bash
+python main.py --mode polymarket-realtime --interval 60
+```
+
+Verify `.env` before running this command. The command can become live-risk if `PAPER_TRADING=false` or `DRY_RUN=false`.
+
+---
+
 ## How It Works
 
 Polymarket sells binary contracts: **YES** ($1 if BTC closes above a price target) and **NO** ($1 if below).  
