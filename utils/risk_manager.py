@@ -462,8 +462,10 @@ def build_risk_plan(
         raise ValueError("entry_price must be positive.")
     if not 0 < stop_loss_pct < 1:
         raise ValueError("stop_loss_pct must be between 0 and 1.")
-    if not 0 < max_risk_per_trade <= 0.20:
-        raise ValueError("max_risk_per_trade must be positive and no greater than 0.20.")
+    if not 0 < max_risk_per_trade <= HARD_CAP_SINGLE_TRADE:
+        raise ValueError(
+            f"max_risk_per_trade must be positive and no greater than {HARD_CAP_SINGLE_TRADE:.2f}."
+        )
     if not 0 < kelly_fraction_cap <= 1:
         raise ValueError("kelly_fraction_cap must be between 0 and 1.")
 
@@ -480,7 +482,7 @@ def build_risk_plan(
     pos_by_kelly = (account_balance * capped_frac) / entry_price
     raw_pos      = min(pos_by_risk, pos_by_kelly)
 
-    max_notional  = account_balance * 0.15
+    max_notional  = account_balance * min(max_risk_per_trade, HARD_CAP_SINGLE_TRADE)
     position_size = min(raw_pos, max_notional / max(entry_price, 1e-9))
     notional_size = position_size * entry_price
 

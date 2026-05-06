@@ -3,13 +3,11 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+from polymarket.bankroll_tiers import get_bankroll_tier, get_tier_config
+from polymarket.position_sizing import PositionSizingInput, calculate_position_size
 from utils.risk_manager import (
-    RiskPlan,
-    SafeBetResult,
-    build_risk_plan,
-    calculate_safe_bet_size,
-    get_bankroll_tier,
     FLOOR_BALANCE,
+    RiskPlan,
 )
 
 
@@ -25,6 +23,15 @@ class OrderRequest:
     reward_risk_ratio: float
     edge: float = 0.0          # model_prob - entry_price (used for tiered sizing)
     price_to_beat: float = 0.0 # for log display
+    spread: float = 0.0
+    liquidity_usd: float = 1_000.0
+    delta: float = 1.0
+    time_remaining_seconds: int = 300
+    trades_last_hour: int = 0
+    drawdown_pct: float = 0.0
+    min_position_size_usd: float = 1.0
+    daily_loss_limit_reached: bool = False
+    hard_drawdown_reached: bool = False
 
 
 class PolymarketOrderManager:
@@ -40,68 +47,69 @@ class PolymarketOrderManager:
         self.stop_loss_pct     = stop_loss_pct
         self.kelly_fraction_cap = kelly_fraction_cap
 
+    def _zero_plan(self, request: OrderRequest) -> RiskPlan:
+        return RiskPlan(
+            account_balance=self.account_balance,
+            entry_price=request.entry_price,
+            stop_loss_price=request.entry_price,
+            take_profit_price=request.entry_price,
+            partial_tp_price=request.entry_price,
+            risk_amount=0.0,
+            kelly_fraction=0.0,
+            capped_fraction=0.0,
+            position_size=0.0,
+            notional_size=0.0,
+            stop_loss_pct=self.stop_loss_pct,
+        )
+
     def build_order_plan(self, request: OrderRequest) -> RiskPlan:
         """
-        Build a RiskPlan using tiered safe-bet sizing.
+        Build a RiskPlan using the Bankroll Rank Engine.
 
-        If the balance is above the floor and edge is positive, uses
-        calculate_safe_bet_size() for tiered Kelly sizing.
-        Falls back to legacy build_risk_plan() when edge is unavailable.
+        The active path is quant-style rank sizing, not fixed percentage risk
+        and not legacy 20% bankroll exposure.
         """
         balance = self.account_balance
-        tier    = get_bankroll_tier(balance)
+        tier = get_bankroll_tier(balance)
+        tier_config = get_tier_config(tier)
 
         LOGGER.info(
             "Building order plan | market=%s side=%s | balance=$%.2f tier=%s",
-            request.market_id, request.side, balance, tier.description,
+            request.market_id, request.side, balance, tier_config.description,
         )
 
-        # Floor guard
         if balance < FLOOR_BALANCE:
             LOGGER.warning(
                 "[FLOOR BREACH] Balance $%.2f < floor $%.2f -- order plan returns zero size",
                 balance, FLOOR_BALANCE,
             )
-            return build_risk_plan(
-                account_balance=balance,
-                entry_price=request.entry_price,
-                stop_loss_pct=self.stop_loss_pct,
-                max_risk_per_trade=0.0001,   # effectively zero
-                win_rate=max(request.win_rate, 0.501),
-                reward_risk_ratio=request.reward_risk_ratio,
-                kelly_fraction_cap=0.001,
-            )
+            return self._zero_plan(request)
 
-        # Tiered sizing path (preferred)
-        edge = request.edge if request.edge > 0 else max(request.win_rate - request.entry_price, 0.0)
-        bet: SafeBetResult = calculate_safe_bet_size(
+        ev = request.edge if request.edge != 0 else request.win_rate - request.entry_price
+        sizing = calculate_position_size(PositionSizingInput(
             bankroll=balance,
-            edge=edge,
+            confidence=request.win_rate,
+            ev=ev,
             entry_price=request.entry_price,
-            price_to_beat=request.price_to_beat,
-        )
+            drawdown_pct=request.drawdown_pct,
+            spread=request.spread,
+            liquidity_usd=request.liquidity_usd,
+            delta=request.delta,
+            time_remaining_seconds=request.time_remaining_seconds,
+            trades_last_hour=request.trades_last_hour,
+            min_position_size_usd=request.min_position_size_usd,
+            daily_loss_limit_reached=request.daily_loss_limit_reached,
+            hard_drawdown_reached=request.hard_drawdown_reached,
+        ))
 
-        # Emit the required log line
-        LOGGER.info(bet.log_line())
-
-        if not bet.can_place():
-            reason = "floor breach" if bet.floor_breach else f"below min bet ${tier.min_bet:.2f}"
+        LOGGER.info(sizing.log_line())
+        if not sizing.approved:
             LOGGER.warning(
-                "[SKIP] %s | market=%s | cost=$%.4f min=$%.2f",
-                reason, request.market_id, bet.cost_to_enter, tier.min_bet,
+                "[SKIP] sizing blocked | market=%s reasons=%s size=$%.4f",
+                request.market_id, ",".join(sizing.blocked_reasons), sizing.final_size_usd,
             )
-            # Return a plan with zero size so caller can skip
-            return build_risk_plan(
-                account_balance=balance,
-                entry_price=request.entry_price,
-                stop_loss_pct=self.stop_loss_pct,
-                max_risk_per_trade=0.0001,
-                win_rate=max(request.win_rate, 0.501),
-                reward_risk_ratio=request.reward_risk_ratio,
-                kelly_fraction_cap=0.001,
-            )
+            return self._zero_plan(request)
 
-        # Convert SafeBetResult into RiskPlan (legacy structure expected by trader.py)
         stop_loss_price   = request.entry_price * (1 - self.stop_loss_pct)
         take_profit_price = request.entry_price * (1 + 0.06)
         partial_tp_price  = request.entry_price * (1 + 0.03)
@@ -112,10 +120,10 @@ class PolymarketOrderManager:
             stop_loss_price  = stop_loss_price,
             take_profit_price= take_profit_price,
             partial_tp_price = partial_tp_price,
-            risk_amount      = bet.cost_to_enter,
-            kelly_fraction   = bet.full_kelly,
-            capped_fraction  = bet.applied_risk_pct,
-            position_size    = bet.shares,        # number of shares
-            notional_size    = bet.cost_to_enter, # dollars spent
+            risk_amount      = sizing.final_size_usd,
+            kelly_fraction   = 0.0,
+            capped_fraction  = sizing.risk_pct_after_multipliers,
+            position_size    = sizing.shares,
+            notional_size    = sizing.final_size_usd,
             stop_loss_pct    = self.stop_loss_pct,
         )

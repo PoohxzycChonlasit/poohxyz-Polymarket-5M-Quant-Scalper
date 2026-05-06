@@ -78,11 +78,15 @@ Do not change realtime signal logic without updating the matching backtest path 
 
 ## Risk Flow
 
-Canonical Polymarket risk policy is in `utils/risk_manager.py`.
+Canonical Polymarket risk policy is split between hard account safety and rank-based sizing:
+
+- `utils/risk_manager.py` keeps hard safety helpers such as the floor balance and drawdown state.
+- `polymarket/bankroll_tiers.py` defines the bankroll ranks and smooth base-risk interpolation.
+- `polymarket/position_sizing.py` applies the Bankroll Rank Engine multipliers and block conditions.
 
 ```text
 PolymarketTrader
-  -> utils/risk_manager.py
+  -> polymarket/position_sizing.py
   -> polymarket/order_manager.py
   -> RiskPlan
 ```
@@ -90,8 +94,9 @@ PolymarketTrader
 Important safety constraints:
 
 - Stop trading below `FLOOR_BALANCE`.
-- Respect single-trade caps.
+- Respect tier-based single-trade sizing; do not use fixed 20% bankroll risk.
 - Respect daily drawdown checks.
+- Reduce sizing when drawdown, spread, liquidity, confidence, EV, delta, time-to-settlement, or trade frequency are unfavorable.
 - Keep paper mode safe by default.
 - Do not bypass `RiskPlan` for live orders.
 

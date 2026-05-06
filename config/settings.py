@@ -137,7 +137,7 @@ class Settings(BaseSettings):
     execution_stop_loss_pct: float = 0.08
     max_active_positions_per_market: int = 1
     max_entries_per_market: int = 1
-    max_risk_per_market: float = 0.20
+    max_risk_per_market: float = 0.06
     close_order_retry_attempts: int = 3
     close_order_retry_delay_seconds: float = 0.5
     min_shares_per_order: int = 1           # User Requested: allow minimum 1 share (dynamic 1-5)

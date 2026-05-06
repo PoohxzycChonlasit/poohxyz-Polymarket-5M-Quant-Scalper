@@ -16,8 +16,9 @@ from polymarket.order_manager import OrderRequest, PolymarketOrderManager
 from polymarket.signal import BACKTEST_WIN_RATE, SignalResult, compute_realtime_signal
 from polymarket.virtual_ptb import VirtualPriceToBeatTracker
 from polymarket.quant_indicators import get_quant_feed
+from polymarket.bankroll_tiers import get_bankroll_tier, get_tier_config
 from utils.position_tracker import InventoryClassification, PositionTracker, ReconciliationReport
-from utils.risk_manager import FLOOR_BALANCE, RiskManager, RiskPlan, get_bankroll_tier
+from utils.risk_manager import FLOOR_BALANCE, RiskManager, RiskPlan
 from utils.logger import get_telegram_notifier
 
 
@@ -261,6 +262,7 @@ class PolymarketTrader:
         self._risk_mgr.set_balance(balance)
 
         tier = get_bankroll_tier(balance)
+        tier_config = get_tier_config(tier)
 
         if balance < FLOOR_BALANCE:
             msg = f"[FLOOR BREACH] Balance ${balance:.2f} < floor ${FLOOR_BALANCE:.2f} -- ALL TRADING SUSPENDED"
@@ -269,18 +271,20 @@ class PolymarketTrader:
             if tg:
                 from utils.telegram_reporter import build_floor_breach_alert
                 tg.send_message(build_floor_breach_alert(balance, FLOOR_BALANCE))
-        elif tier.label == "micro":
+        elif tier.value in {"SEED_TEST", "MICRO", "MICRO_PLUS"}:
             LOGGER.info(
-                "MICRO BANKROLL PROTECTION ACTIVE -- using conservative sizing | "
-                "balance=$%.2f tier=%s max_risk=%.1f%% kelly=x%.2f min_bet=$%.2f",
-                balance, tier.description,
-                tier.max_risk_pct * 100, tier.kelly_fraction, tier.min_bet,
+                "MICRO BANKROLL PROTECTION ACTIVE -- using rank sizing | "
+                "balance=$%.2f tier=%s risk_range=%.2f%%-%.2f%% max_trades_hour=%d",
+                balance, tier_config.description,
+                tier_config.min_risk_pct * 100, tier_config.max_risk_pct * 100,
+                tier_config.max_trades_per_hour,
             )
         else:
             LOGGER.info(
-                "Bankroll tier: %s | max_risk=%.2f%% kelly=x%.2f min_bet=$%.2f",
-                tier.description,
-                tier.max_risk_pct * 100, tier.kelly_fraction, tier.min_bet,
+                "Bankroll tier: %s | risk_range=%.2f%%-%.2f%% max_trades_hour=%d",
+                tier_config.description,
+                tier_config.min_risk_pct * 100, tier_config.max_risk_pct * 100,
+                tier_config.max_trades_per_hour,
             )
 
     def refresh_live_balance(self) -> float:
@@ -452,6 +456,7 @@ class PolymarketTrader:
         entry_price = 0.50
         imbalance   = 0.0
         ob_spread   = 0.0
+        ob_liquidity_usd = 1_000.0
         try:
             token_ids = self._real_token_ids.get(ticker)
             ob_token_id = token_ids[0] if token_ids else market.market_id
@@ -460,6 +465,7 @@ class PolymarketTrader:
                 total_size = ob.bid_size + ob.ask_size
                 if total_size > 0:
                     imbalance = (ob.bid_size - ob.ask_size) / total_size
+                    ob_liquidity_usd = total_size * ((ob.best_bid + ob.best_ask) / 2.0)
                 ob_spread = ob.best_ask + (1.0 - ob.best_bid) - 1.0  # YES_ask + NO_ask - 1
                 snipe = self._snipe_score(ob.best_ask, BACKTEST_WIN_RATE)
                 if snipe >= self.settings.snipe_min_edge:
@@ -614,14 +620,24 @@ class PolymarketTrader:
         confidence = max(BACKTEST_WIN_RATE, min(micro_prob, 0.75))
         quant_edge = confidence - 0.50
 
+        portfolio = self.tracker.summary()
         request = OrderRequest(
             market_id=market.market_id,
             side=signal.side,
             entry_price=entry_price,
             win_rate=confidence,
             reward_risk_ratio=2.0,
-            edge=quant_edge,
+            edge=confidence - entry_price,
             price_to_beat=ptb_info.price_to_beat,
+            spread=ob_spread,
+            liquidity_usd=ob_liquidity_usd,
+            delta=abs(window_delta),
+            time_remaining_seconds=ptb_info.seconds_remaining,
+            trades_last_hour=len(self.tracker.open_positions()),
+            drawdown_pct=portfolio.daily_drawdown_pct,
+            min_position_size_usd=max(float(self.settings.min_shares_per_order) * entry_price, 1.0),
+            daily_loss_limit_reached=portfolio.daily_drawdown_pct >= self.settings.max_daily_drawdown,
+            hard_drawdown_reached=portfolio.daily_drawdown_pct >= 0.15,
         )
         risk_plan = self.order_manager.build_order_plan(request)
 
@@ -637,7 +653,9 @@ class PolymarketTrader:
                 skip_reason="Risk plan returned zero position size — skipping.",
             )
 
-        max_risk_per_market = float(self._setting("max_risk_per_market", 0.20))
+        tier_config = get_tier_config(tier)
+        configured_market_cap = float(self._setting("max_risk_per_market", tier_config.max_market_exposure_pct))
+        max_risk_per_market = min(configured_market_cap, tier_config.max_market_exposure_pct)
         current_market_exposure = sum(pos.notional_size for pos in self._open_positions_for_market(market.market_id))
         max_market_exposure = current_balance * max_risk_per_market
         if current_market_exposure + risk_plan.notional_size > max_market_exposure:
@@ -719,7 +737,7 @@ class PolymarketTrader:
             side=BUY,
             price=entry_price,
             size=risk_plan.position_size,
-            tier_label=tier.label,
+            tier_label=tier.value,
         )
 
         # Register in tracker if order was placed
@@ -749,7 +767,7 @@ class PolymarketTrader:
             LOGGER.info(
                 "=== 5-MIN CYCLE COMPLETE === Bankroll: $%.2f | Tier: %s | "
                 "Bet: $%.2f | Side: %s | Score: %.2f | Mom: %.3f%% | Edge: %.1f%% | PTB: %s",
-                current_balance, tier.label.capitalize(), bet_size, signal.side,
+                current_balance, tier.value.title(), bet_size, signal.side,
                 signal.score, signal.momentum_pct, edge_pct, ptb_display,
             )
 
@@ -1025,7 +1043,7 @@ class PolymarketTrader:
 
         current_balance = self.settings.account_balance
         tier = get_bankroll_tier(current_balance)
-        base_sl_pct = tier.stop_loss_pct if hasattr(tier, 'stop_loss_pct') else 0.80
+        base_sl_pct = float(self._setting("execution_stop_loss_pct", 0.08))
 
         for pos in open_pos:
             ticker = pos.symbol.replace("pm-5m-", "").upper()
@@ -1083,7 +1101,7 @@ class PolymarketTrader:
 
                 LOGGER.warning(
                     "[STOP_LOSS] %s %s STOPPED OUT | loss=%.1f%% >= %.1f%% | exit=%.4f (entry=%.4f) | Tier=%s",
-                    pos.side, ticker, unrealized_loss_pct * 100, active_sl_pct * 100, current_price, pos.entry_price, tier.label.upper()
+                    pos.side, ticker, unrealized_loss_pct * 100, active_sl_pct * 100, current_price, pos.entry_price, tier.value
                 )
 
                 self._submit_order(
